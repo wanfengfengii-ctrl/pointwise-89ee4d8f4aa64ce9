@@ -1,34 +1,58 @@
-from .candidate import Candidate
-from .field import Field
-from .header import HEADER_SIZE
+from .amplitude import Amplitude
+from .checksum import BatchChecksum
+from .errors import HeaderError
+from .header import BatchHeader, HEADER_SIZE
 from .layout import CLOSED_END
 from .seal import read_seal, size_of_seal
+from .summary import Summary
+
+SEAL_SIZE = size_of_seal(CLOSED_END)
 
 
-class ClosedDecoder:
-    """Read batches in an already closed V1 volume."""
+class ClosedReader:
+    """Read batches in a read-only V1 handover volume, frame by frame."""
 
-    def __init__(self):
-        self._header = Field(HEADER_SIZE)
-        self._seal = Field(size_of_seal(CLOSED_END))
-        self._candidate = None
+    def __init__(self, source, start):
+        self._source = source
+        self._pos = start
 
-    def feed(self, block):
+    def poll(self):
         rows = []
-        offset = 0
-        while offset < len(block):
-            if self._candidate is None:
-                offset, header = self._header.take(block, offset)
-                if header is not None:
-                    self._candidate = Candidate(header)
-            elif self._candidate.remaining:
-                offset = self._candidate.consume(block, offset)
-            else:
-                offset, seal = self._seal.take(block, offset)
-                if seal is None:
-                    continue
-                row = self._candidate.qualify(read_seal(seal, CLOSED_END))
-                if row is not None:
-                    rows.append(row)
-                self._candidate = None
+        end = self._source.size()
+        while self._pos + HEADER_SIZE + SEAL_SIZE <= end:
+            raw_header = self._read_exact(self._pos, HEADER_SIZE)
+            try:
+                header = BatchHeader.decode(raw_header)
+            except HeaderError:
+                break
+            frame_end = self._pos + HEADER_SIZE + header.size + SEAL_SIZE
+            if frame_end > end:
+                break
+            checksum = BatchChecksum(raw_header)
+            amplitude = Amplitude()
+            offset = self._pos + HEADER_SIZE
+            remaining = header.size
+            while remaining:
+                block = self._source.read_at(offset, remaining)
+                checksum.update(block)
+                amplitude.extend(block)
+                offset += len(block)
+                remaining -= len(block)
+            raw_seal = self._read_exact(self._pos + HEADER_SIZE + header.size, SEAL_SIZE)
+            crc = read_seal(raw_seal, CLOSED_END)
+            if crc is not None and checksum.value == crc:
+                rows.append(Summary(header.batch, amplitude.count, amplitude.span))
+            self._pos = frame_end
         return rows
+
+    def _read_exact(self, offset, width):
+        pieces = []
+        remaining = width
+        while remaining:
+            block = self._source.read_at(offset, remaining)
+            if not block:
+                break
+            pieces.append(block)
+            offset += len(block)
+            remaining -= len(block)
+        return b''.join(pieces)

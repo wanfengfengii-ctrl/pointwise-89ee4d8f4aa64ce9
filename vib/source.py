@@ -2,7 +2,7 @@ from .layout import MAX_FRAGMENT
 
 
 class VolumeSource:
-    """A sequential file handle that can see appends after an empty read."""
+    """Random-access read view of a volume that keeps receiving appends."""
 
     def __init__(self, path, block_size):
         if type(block_size) is not int or not 1 <= block_size <= MAX_FRAGMENT:
@@ -10,8 +10,18 @@ class VolumeSource:
         self._stream = open(path, 'rb', buffering=0)
         self._block_size = block_size
 
-    def read(self):
-        return self._stream.read(self._block_size)
+    @property
+    def block_size(self):
+        return self._block_size
+
+    def size(self):
+        return self._stream.seek(0, 2)
+
+    def read_at(self, offset, count=None):
+        if count is None:
+            count = self._block_size
+        self._stream.seek(offset)
+        return self._stream.read(min(count, self._block_size))
 
     def close(self):
         self._stream.close()

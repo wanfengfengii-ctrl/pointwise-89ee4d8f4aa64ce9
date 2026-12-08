@@ -2,23 +2,41 @@ import struct
 
 
 class Amplitude:
+    """Streaming signed little-endian 16-bit min/max in original scale."""
+
     def __init__(self):
         self.count = 0
-        self.low = self.high = None
+        self.low = None
+        self.high = None
         self._carry = b''
 
     def extend(self, data):
-        block = self._carry + bytes(data) if self._carry else data
-        count = len(block) // 2
-        self._carry = bytes(block[count * 2:])
-        if count == 0:
-            return
-        values = struct.unpack_from(f'<{count}h', block)
-        low, high = min(values), max(values)
-        self.low = low if self.low is None else min(low, self.low)
-        self.high = high if self.high is None else max(high, self.high)
-        self.count += count
+        view = memoryview(data)
+        if self._carry:
+            if not view:
+                return
+            pair = struct.unpack('<h', self._carry + bytes(view[:1]))[0]
+            self._record(pair)
+            self._carry = b''
+            view = view[1:]
+        aligned = len(view) - (len(view) & 1)
+        for value in view[:aligned].cast('h'):
+            self._record(value)
+        if aligned < len(view):
+            self._carry = bytes(view[aligned:])
+
+    def _record(self, value):
+        self.count += 1
+        if self.low is None:
+            self.low = self.high = value
+        else:
+            if value < self.low:
+                self.low = value
+            if value > self.high:
+                self.high = value
 
     @property
     def span(self):
+        if self.low is None:
+            return 0
         return self.high - self.low

@@ -1,31 +1,29 @@
-from .field import Field
-from .layout import MAX_FRAGMENT
-from .legacy import ClosedDecoder
-from .live import LiveDecoder
+from .legacy import ClosedReader
+from .live import LiveReader
 from .source import VolumeSource
 from .volume import VOLUME_HEADER_SIZE, VolumeKind
 
 
 class ReviewCursor:
-    def __init__(self, path, chunk_size=MAX_FRAGMENT):
+    def __init__(self, path, chunk_size=65536):
         self._source = VolumeSource(path, chunk_size)
-        self._prefix = Field(VOLUME_HEADER_SIZE)
-        self._decoder = None
+        self._prefix = bytearray()
+        self._reader = None
 
     def poll(self):
-        rows = []
-        while True:
-            block = self._source.read()
+        if self._reader is not None:
+            return self._reader.poll()
+        while len(self._prefix) < VOLUME_HEADER_SIZE:
+            block = self._source.read_at(len(self._prefix),
+                                         VOLUME_HEADER_SIZE - len(self._prefix))
             if not block:
-                return rows
-            if self._decoder is None:
-                end, prefix = self._prefix.take(block, 0)
-                if prefix is None:
-                    continue
-                kind = VolumeKind.identify(prefix)
-                self._decoder = LiveDecoder() if kind is VolumeKind.ACTIVE else ClosedDecoder()
-                block = block[end:]
-            rows.extend(self._decoder.feed(block))
+                return []
+            self._prefix.extend(block)
+        kind = VolumeKind.identify(bytes(self._prefix))
+        self._reader = LiveReader(self._source, VOLUME_HEADER_SIZE) \
+            if kind is VolumeKind.ACTIVE \
+            else ClosedReader(self._source, VOLUME_HEADER_SIZE)
+        return self._reader.poll()
 
     def close(self):
         self._source.close()
